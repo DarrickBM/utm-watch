@@ -79,13 +79,17 @@ final class AppModel: ObservableObject {
         if let store { DispatchQueue.global(qos: .utility).async { store.rename(key: key, to: shown) } }
     }
 
-    var running: [VMRow] { (snapshot?.rows ?? []).filter { $0.pid != nil } }
+    /// Running VMs. The Mac's own row is not one.
+    var running: [VMRow] { (snapshot?.rows ?? []).filter { $0.pid != nil && !$0.isWholeMac } }
 
-    /// Menu bar text, e.g. "2 VM · 4.2 cores".
+    /// Menu bar text, e.g. "2 VM · 4.2 cores". With no VM running it is the Mac's own load, e.g. "0.7 cores".
     var title: String {
-        guard snapshot != nil else { return "VM …" }
+        guard let snapshot else { return "VM …" }
         let vms = running
-        guard !vms.isEmpty else { return "0 VM" }
+        guard !vms.isEmpty else {
+            guard let mac = snapshot.rows.first(where: \.isWholeMac), let cores = mac.cpuCores else { return "0 VM" }
+            return "\(String(format: "%.1f", cores)) cores"
+        }
         let cores = vms.reduce(0.0) { $0 + ($1.cpuCores ?? 0) }
         return "\(vms.count) VM · \(String(format: "%.1f", cores)) cores"
     }
