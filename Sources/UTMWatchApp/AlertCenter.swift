@@ -209,6 +209,16 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
         apply(engine.acknowledge(alert.key, at: Date().msSince1970), byUser: true)
     }
 
+    /// "Don't alert for this VM": leaves the VM out of the rule that raised this alert, and closes it now.
+    /// Ticking the VM again under "Applies to" in Alert rules brings it back.
+    func leaveOut(_ alert: Alert) {
+        guard let rule = rules.first(where: { $0.id == alert.rule }), !rule.excluded.contains(alert.subject) else { return }
+        var r = rule
+        r.excluded.append(alert.subject)
+        update(r)
+        acknowledge(alert)
+    }
+
     // MARK: Rules
 
     func update(_ rule: AlertRule) {

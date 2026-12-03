@@ -199,16 +199,10 @@ struct AlertsPanel: View {
                     Text("Your AI agent is looking into it…").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 8) {
-                Button("Show on timeline") { onShow(a.opened) }
-                    .help("Moves the tracks to the moment this began and pins it")
-                if a.rule == AlertKind.vmStopped.rawValue {
-                    Button("I stopped it myself") { center.acknowledge(a) }
-                        .help("Closes this alert. It stays quiet until the VM has run again.")
-                } else {
-                    Button("Mute for a day") { center.mute(a) }
-                        .help("Closes this alert and keeps it quiet for 24 hours")
-                }
+            // On one row when they fit, otherwise the alert's own actions go on a second row rather than being cut short.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { timelineButton(a); actions(a) }
+                VStack(alignment: .leading, spacing: 6) { timelineButton(a); HStack(spacing: 8) { actions(a) } }
             }
             .controlSize(.small).padding(.top, 2)
         }
@@ -216,6 +210,27 @@ struct AlertsPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.12)))
+    }
+
+    private func timelineButton(_ a: Alert) -> some View {
+        Button("Show on timeline") { onShow(a.opened) }
+            .help("Moves the tracks to the moment this began and pins it")
+            .fixedSize()
+    }
+
+    @ViewBuilder private func actions(_ a: Alert) -> some View {
+        if a.rule == AlertKind.vmStopped.rawValue {
+            Button("I stopped it myself") { center.acknowledge(a) }
+                .help("Closes this alert. It stays quiet until the VM has run again.")
+                .fixedSize()
+            Button("Don't alert for this VM") { center.leaveOut(a) }
+                .help("Closes this alert and stops alerting when this VM stops. Tick it again under Applies to in Alert rules to bring it back.")
+                .fixedSize()
+        } else {
+            Button("Mute for a day") { center.mute(a) }
+                .help("Closes this alert and keeps it quiet for 24 hours")
+                .fixedSize()
+        }
     }
 
     private static let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
