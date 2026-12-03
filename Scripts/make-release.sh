@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.9.7}"
+VERSION="${1:-0.9.8}"
 BETA=""
 case "$VERSION" in
   *-beta.*) BETA="${VERSION##*-beta.}"; VERSION="${VERSION%%-beta.*}"
@@ -21,7 +21,7 @@ case "$VERSION" in
   *-*) echo "Unknown version suffix in $VERSION: use <version> or <version>-beta.<n>." >&2; exit 1 ;;
 esac
 SIGN_IDENTITY="UTM Watch Release"
-# The certificate every release since 0.9.7 was signed with. Signing with another one would cost every user their
+# The certificate every release since 0.9.8 was signed with. Signing with another one would cost every user their
 # permissions again, so a mismatch stops the build instead of shipping.
 SIGN_CERT_SHA1="d1e5e86c1f16b70e22da4337b564dc90a01246e9"
 if ! security find-certificate -c "$SIGN_IDENTITY" -Z >/dev/null 2>&1; then
