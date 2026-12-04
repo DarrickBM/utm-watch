@@ -135,6 +135,8 @@ UTM Watch tells you about **risks** (something will break if it carries on: a di
 
 **On your iPhone.** Alerts can also be pushed to an iPhone or iPad through [Bark](https://github.com/Finb/Bark), a free app (there is no Android version). In **Settings › Alerts**, under Phone, paste the address Bark shows on the phone and send a test. Each rule has a "Push to my phone" switch under "When it opens" in Alert rules, so you choose which alerts reach the phone; issues start on and risks off. Your own Bark server works too.
 
+**For a whole fleet**, set Bark up once on the hub instead: **Settings › Fleet › Phone** on the hub Mac, or `utmwatch-hub push set --on --key <key>` on a hub in Docker. The hub then pushes every Mac's alerts, and also tells you when a Mac stops reporting, which that Mac cannot do itself. The Macs in the fleet stop pushing on their own and need no Bark setup.
+
 Every rule is a sentence whose numbers you change in the **Alert rules** window (Settings › Alerts › Alert rules…, or "Alert rules…" in the Alerts list of the detail window). The window replays each rule over your last 7 days and says how often it would have alerted you, before you rely on it. Under "When it opens", each rule also says whether you get a notification, whether it pushes to your phone and whether the AI agent looks into it. Which kinds of alert notify you is set in **Settings › Alerts**.
 
 An optional AI agent can write a rule from a sentence, look into each issue and suggest better numbers for noisy rules. See [AI built in](#ai-built-in).

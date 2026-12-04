@@ -1,5 +1,6 @@
 // Minimal self-contained checks for the pure logic in UTMWatchCore.
 // Run with `swift run selftest`; exits non-zero on the first group with failures.
+import CryptoKit
 import Foundation
 import UTMWatchCore
 import UTMWatchFleet
@@ -1039,6 +1040,202 @@ do {
           && !AIPreset.same("", "") && AIPreset.same("https://a.example/v1", "https://a.example/v1/chat/completions"), "addresses are compared by the endpoint they reach")
     try? Data("{ not a list".utf8).write(to: URL(fileURLWithPath: presetsPath))
     check(AIPresetsFile.load(path: presetsPath).isEmpty, "an unreadable presets file is no presets, not a crash")
+    try? FileManager.default.removeItem(atPath: dir)
+}
+
+// MARK: Fleet alerts to the phone
+do {
+    let dir = NSTemporaryDirectory() + "utmwatch-fleetalerts-\(ProcessInfo.processInfo.processIdentifier)/"
+    try? FileManager.default.removeItem(atPath: dir)
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let t0: Int64 = 1_800_000_000_000
+    /// The id the app's BarkSender gives a push, worked out with CryptoKit as the app does.
+    enum BarkSenderID {
+        static func id(_ key: String, _ opened: Int64) -> String {
+            "utmwatch-" + CryptoKit.SHA256.hash(data: Data("\(key)|\(opened)".utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+    check(BarkSenderID.id("cpu|host", 42) == HubStore.pushID("cpu|host", opened: 42), "the hub's push id matches the Mac's")
+    if let hub = try? HubStore(path: dir + "hub.sqlite"), let mac = try? HistoryStore(path: dir + "mac.sqlite") {
+        var clock = t0
+        let service = HubService(store: hub, now: { clock })
+        func enroll(_ uuid: String, _ name: String) -> String {
+            let r = service.handle(HubRequest(method: "POST", path: "/v1/enroll", bearer: hub.createEnrollToken(now: clock),
+                                              body: FleetAPI.encode(EnrollRequest(hostUUID: uuid, name: name, appVersion: "9.9.9"))))
+            return FleetAPI.decode(FleetReply<EnrollReply>.self, from: r.body)?.data?.hostToken ?? ""
+        }
+        func upload(_ token: String, _ alerts: [AlertRecord], events: [IngestBatch.Event] = []) -> IngestReply? {
+            var b = IngestBatch(cursor: UploadCursor())
+            b.sentAt = clock; b.alerts = alerts; b.events = events
+            let r = service.handle(HubRequest(method: "POST", path: "/v1/ingest", bearer: token, body: FleetAPI.encode(b)))
+            return FleetAPI.decode(FleetReply<IngestReply>.self, from: r.body)?.data
+        }
+        let reader = hub.createReaderToken(label: "test", now: clock)
+        let tokenA = enroll("uuid-a", "Mini"), tokenB = enroll("uuid-b", "Studio")
+
+        // Step 1: a Mac's alert reaches the hub whole, and each change replaces it.
+        let local = Alert(rule: "vm_stopped", level: .issue, subject: "/Users/me/A.utm", vmKey: "/Users/me/A.utm", title: "macOS 26 stopped",
+                          what: "It stopped.", todo: "Start it.", opened: t0 - 5000)
+        var a = local
+        a.id = mac.insertAlert(local, phone: true)
+        let first = mac.alertRecords(after: 0)
+        check(first.count == 1 && first.first?.phone == true && first.first?.localID == a.id && (first.first?.rev ?? 0) > 0, "an alert gets a change number and remembers its phone choice")
+        let firstBatch = mac.exportBatch(after: UploadCursor())
+        check(firstBatch.alerts?.count == 1 && firstBatch.cursor.alertRev == first.first?.rev && !firstBatch.hasNoHistory, "an upload carries the alerts that changed")
+        a.finding = "The disk filled."; a.findingAt = t0
+        mac.updateAlert(a)
+        mac.closeAlert(id: a.id, at: t0 + 60_000)
+        let changes = mac.alertRecords(after: first.first?.rev ?? 0)
+        check(changes.count == 1 && changes.first?.closed == t0 + 60_000 && changes.first?.finding == "The disk filled.", "later changes send the alert again, in its newest form")
+        check(mac.exportBatch(after: UploadCursor(alertRev: changes.first?.rev)).alerts == nil, "nothing is sent twice")
+        _ = upload(tokenA, first)
+        _ = upload(tokenA, changes)
+        _ = upload(tokenA, first) // an old revision arriving late
+        let (_, listed) = (0, FleetAPI.decode(FleetReply<[FleetAlert]>.self, from: service.handle(HubRequest(method: "GET", path: "/v1/alerts", query: ["since": "\(t0 - 86_400_000)"], bearer: reader)).body)?.data)
+        check(listed?.count == 1 && listed?.first?.closed == t0 + 60_000 && listed?.first?.finding == "The disk filled." && listed?.first?.hostName == "Mini",
+              "the hub holds one row per alert, at its newest revision")
+        check(service.handle(HubRequest(method: "GET", path: "/v1/alerts", bearer: tokenA)).status == 401, "reading the fleet's alerts needs a reader token")
+        check(listed?.first?.pushState == "skipped", "with pushes off, nothing is pushed")
+        let oldHubCursor = FleetAPI.decode(UploadCursor.self, from: Data(#"{"sampleTs":1,"probeTs":2,"eventId":3}"#.utf8))
+        check(oldHubCursor?.alertRev == nil, "a cursor echoed by an older hub has no alert position, so the Mac keeps its own")
+        check(upload(tokenA, [])?.pushesAlerts == false, "a hub with pushes off tells Macs to push for themselves")
+
+        // Step 2: what the phone hears.
+        var settings = PushSettings()
+        settings.on = true; settings.keys = ["key-1", " ", "key-2"]
+        hub.setPushSettings(settings)
+        check(hub.pushSettings().keys == ["key-1", "key-2"] && hub.pushSettings().ready, "push settings are kept, blank keys dropped")
+        check(upload(tokenA, [])?.pushesAlerts == true, "once set up, the hub tells Macs it pushes for them")
+        var nextID: Int64 = 100
+        func record(_ level: String = "issue", rule: String = "vm_stopped", subject: String = "/Users/me/B.utm", title: String = "Build box stopped",
+                    opened: Int64? = nil, closed: Int64? = nil, finding: String? = nil, phone: Bool = true, local: Bool = false, outranked: Bool = false, rev: Int64 = 1) -> AlertRecord {
+            nextID += 1
+            return AlertRecord(localID: nextID, rev: rev, rule: rule, level: level, subject: subject, vmKey: subject, title: title, what: "It stopped.",
+                               todo: "Start it.", opened: opened ?? clock - 1000, closed: closed, finding: finding, phone: phone, pushedLocally: local, outranked: outranked)
+        }
+        func outbox() -> [OutboxItem] { hub.duePushes(now: clock + 1) }
+        func drainOutbox() { for i in outbox() { hub.pushDone(id: i.id, now: clock) } }
+
+        let issue = record()
+        _ = upload(tokenA, [issue])
+        var due = outbox()
+        check(due.count == 2 && Set(due.map(\.key)) == ["key-1", "key-2"], "an issue goes to every phone")
+        check(due.first?.message.title == "Issue · Mini: Build box stopped" && due.first?.message.body == "It stopped. Start it."
+              && due.first?.message.level == .timeSensitive && due.first?.message.group == "Mini", "it names the Mac, says what happened, and breaks through Focus")
+        check(due.first?.message.id == BarkSenderID.id("vm_stopped|/Users/me/B.utm", issue.opened), "its id is the one the Mac would have used itself")
+        check(hub.planPushes(now: clock).isEmpty && outbox().count == 2, "deciding again pushes nothing twice")
+        drainOutbox()
+
+        _ = upload(tokenA, [record("risk", rule: "cpu", title: "At its CPU limit")])
+        _ = upload(tokenA, [record(phone: false)])
+        _ = upload(tokenA, [record(outranked: true)])
+        _ = upload(tokenA, [record(closed: clock - 10)])
+        _ = upload(tokenA, [record(local: true)])
+        check(outbox().isEmpty, "risks (off by default), rules kept off the phone, outranked alerts, ended alerts and ones the Mac pushed itself are not pushed")
+        settings.risks = true; hub.setPushSettings(settings)
+        _ = upload(tokenA, [record("risk", rule: "cpu", title: "Old busy spell", opened: clock - 40 * 60_000)])
+        check(outbox().isEmpty, "a risk that opened long before the hub heard of it is history, not news")
+        _ = upload(tokenA, [record(title: "Old stop", opened: clock - 40 * 60_000)])
+        check(outbox().count == 2, "an issue still open is pushed however late it arrives")
+        drainOutbox()
+
+        var withFinding = issue; withFinding.rev = 2; withFinding.finding = "The disk filled."
+        _ = upload(tokenA, [withFinding])
+        due = outbox()
+        check(due.count == 2 && due.first?.message.level == .passive && due.first?.message.id == BarkSenderID.id("vm_stopped|/Users/me/B.utm", issue.opened)
+              && due.first?.message.body == "It stopped. The disk filled.", "an AI finding updates the same push quietly")
+        drainOutbox()
+        var ended = withFinding; ended.rev = 3; ended.closed = clock
+        _ = upload(tokenA, [ended])
+        check(outbox().isEmpty, "endings are not pushed unless asked for")
+        settings.endings = true; hub.setPushSettings(settings)
+        let shortOne = record(title: "Short stop")
+        _ = upload(tokenA, [shortOne]); drainOutbox()
+        clock += 12 * 60_000
+        var shortEnded = shortOne; shortEnded.rev = 2; shortEnded.closed = clock
+        _ = upload(tokenA, [shortEnded])
+        due = outbox()
+        check(due.first?.message.title == "Ended · Mini: Short stop" && due.first?.message.body == "It lasted 12 min." && due.first?.message.id?.hasSuffix("-end") == true,
+              "an ending, when asked for, says how long it lasted")
+        drainOutbox()
+
+        // A Mac that goes silent: only the hub can tell.
+        _ = upload(tokenB, [])
+        clock += 4 * 60_000
+        hub.noteSilentHosts(now: clock)
+        check(hub.planPushes(now: clock).isEmpty, "four minutes of silence is not yet news")
+        clock += 2 * 60_000
+        _ = upload(tokenA, [])
+        hub.noteSilentHosts(now: clock)
+        let silent = hub.planPushes(now: clock)
+        check(silent.map(\.title) == ["Issue · Studio: Stopped reporting"] && silent.first?.body.hasPrefix("Nothing has arrived from it for 6 min.") == true,
+              "a Mac silent for five minutes is pushed as an issue")
+        check(hub.noteSilentHosts(now: clock + 30_000) == 0, "and opened once")
+        drainOutbox()
+        settings.endings = false; hub.setPushSettings(settings)
+        clock += 10 * 60_000
+        _ = upload(tokenA, [])
+        _ = upload(tokenB, [])
+        hub.noteSilentHosts(now: clock)
+        let back = hub.planPushes(now: clock)
+        check(back.map(\.title) == ["Ended · Studio: Stopped reporting"] && back.first?.body == "It is reporting again after 16 min of silence.",
+              "its return is always pushed")
+        drainOutbox()
+        _ = upload(tokenB, [], events: [.init(ts: clock, kind: "sleep", vmKey: nil, label: "Mac went to sleep", detail: nil)])
+        clock += 20 * 60_000
+        _ = upload(tokenA, [])
+        hub.noteSilentHosts(now: clock)
+        check(hub.planPushes(now: clock).isEmpty, "a Mac that said it was going to sleep is not reported")
+
+        // A storm: one summary instead of a stream.
+        for i in 0..<5 { _ = upload(tokenA, [record(subject: "/vm/\(i)", title: "VM \(i) stopped")]) }
+        check(outbox().count == 10, "the first five openings go out one by one")
+        drainOutbox()
+        _ = upload(tokenB, [record(subject: "/vm/5", title: "VM 5 stopped")])
+        _ = upload(tokenA, [record(subject: "/vm/6", title: "VM 6 stopped")])
+        due = outbox()
+        check(due.count == 2 && due.first?.message.title == "2 more alerts on 2 Macs" && due.first?.message.body == "Studio: VM 5 stopped\nMini: VM 6 stopped"
+              && due.first?.message.level == .passive, "more arrive as one summary push, updated in place")
+        drainOutbox()
+        clock += 3 * 60_000
+        _ = upload(tokenA, [record(subject: "/vm/7", title: "VM 7 stopped")])
+        check(outbox().first?.message.title == "Issue · Mini: VM 7 stopped", "once it calms down, alerts go out one by one again")
+        drainOutbox()
+
+        // Step 3: delivery.
+        var answers: [(Int, String?)] = []
+        var posted: [Data] = []
+        let pusher = HubPusher(store: hub, post: { _, body in
+            posted.append(body)
+            let (status, json) = answers.isEmpty ? (200, #"{"code":200}"#) : answers.removeFirst()
+            return (status, json.map { Data($0.utf8) }, status == 0 ? "offline" : nil)
+        }, now: { clock })
+        _ = upload(tokenA, [record(subject: "/vm/8", title: "VM 8 stopped")])
+        answers = [(0, nil), (0, nil)]
+        check(pusher.runOnce() == 0 && hub.duePushes(now: clock + 1).isEmpty && hub.duePushes(now: clock + 61_000).count == 2, "a push nothing answered waits a minute")
+        let sent = posted.first.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(sent?["group"] as? String == "Mini" && sent?["device_key"] as? String == "key-1", "the push is filed under its Mac")
+        clock += 61_000
+        answers = [(400, #"{"code":400,"message":"failed to get device token"}"#)]
+        check(pusher.runOnce() == 1 && hub.duePushes(now: clock + 120_000).isEmpty, "when the server is back it is delivered; a refused one is not tried again")
+        check(hub.lastPushOutcome()?.failure == nil, "the last outcome is kept for Settings")
+        _ = upload(tokenA, [record(subject: "/vm/9", title: "VM 9 stopped")])
+        answers = [(0, nil), (0, nil)]
+        pusher.runOnce()
+        clock += 7 * 3600_000
+        check(hub.duePushes(now: clock).isEmpty, "a push undelivered for six hours is given up")
+        answers = []
+        check(pusher.test(settings: settings, hubName: "studio") == nil, "a test push reaches every phone")
+        answers = [(200, #"{"code":400,"message":"bad key"}"#)]
+        check(pusher.test(settings: settings, hubName: "studio") == "bad key", "a test push says why it failed")
+
+        // Pushes off, revoked Macs.
+        settings.on = false; hub.setPushSettings(settings)
+        _ = upload(tokenA, [record(subject: "/vm/10", title: "VM 10 stopped")])
+        check(outbox().isEmpty, "with pushes switched off, nothing is queued")
+    } else {
+        check(false, "fleet alert stores open")
+    }
     try? FileManager.default.removeItem(atPath: dir)
 }
 

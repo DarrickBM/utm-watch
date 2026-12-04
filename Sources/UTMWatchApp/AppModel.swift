@@ -117,11 +117,11 @@ final class AppModel: ObservableObject {
 
     /// Starts sending this Mac's history to its fleet's hub. Without this call the app is the single-Mac app it always was.
     func attachFleet(identity: HostIdentity, client: HubClient, onStatus: @escaping (Uploader.Status) -> Void) {
-        detachFleet()
+        detachFleet(leaving: false)
         guard let store, !identity.hostToken.isEmpty else { return }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         let up = Uploader(store: store, client: client, token: identity.hostToken, appVersion: version)
-        up.onStatus = { status in
+        up.onStatus = { [weak self] status in
             switch status.state {
             case .starting: break
             case .upToDate: FileLog.shared.log("fleet: up to date with the hub")
@@ -129,17 +129,24 @@ final class AppModel: ObservableObject {
             case .unreachable: FileLog.shared.log("fleet: hub not reachable, recording locally and will catch up")
             case .rejected(let why): FileLog.shared.log("fleet: the hub refused this Mac: \(why)")
             }
-            DispatchQueue.main.async { onStatus(status) }
+            DispatchQueue.main.async {
+                self?.alerts.fleetStatus(status)
+                onStatus(status)
+            }
         }
         up.setLive(snapshot: snapshot); up.setLive(link: link)
         up.start()
         uploader = up
+        alerts.fleetStatus(up.status)
         FileLog.shared.log("fleet: reporting to \(identity.hubURL) as \(identity.name) (\(identity.hostUUID))")
     }
 
-    func detachFleet() {
+    /// `leaving`: this Mac stops reporting for now, so its alerts no longer reach the phone through the hub.
+    /// Not when the uploader is only being replaced by a new one.
+    func detachFleet(leaving: Bool = true) {
         uploader?.stop()
         uploader = nil
+        if leaving { alerts.fleetStatus(nil) }
     }
 
     /// Called on the main thread for every new sample.

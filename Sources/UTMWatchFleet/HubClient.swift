@@ -121,4 +121,11 @@ public final class HubClient {
         if let hostUUID { query["host"] = hostUUID }
         return call(HubRequest(method: "GET", path: "/v1/events", query: query, bearer: token), as: [FleetEvent].self)
     }
+
+    public func alerts(since: Int64? = nil, hostUUID: String? = nil, token: String) -> Result<[FleetAlert], HubFailure> {
+        var query: [String: String] = [:]
+        if let since { query["since"] = "\(since)" }
+        if let hostUUID { query["host"] = hostUUID }
+        return call(HubRequest(method: "GET", path: "/v1/alerts", query: query, bearer: token), as: [FleetAlert].self)
+    }
 }

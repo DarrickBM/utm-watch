@@ -67,7 +67,9 @@ public final class HubService {
             guard let batch = FleetAPI.decode(IngestBatch.self, from: r.body) else { throw HubError.badRequest("The upload could not be read.") }
             guard batch.apiVersion == FleetAPI.version else { throw HubError.badRequest("This hub speaks API version \(FleetAPI.version); the upload used \(batch.apiVersion).") }
             try store.ingest(batch, hostID: host, now: t)
-            return ok(IngestReply(accepted: batch.cursor), t)
+            // Alerts that arrived are decided on at once, so the phone hears within one upload of the Mac.
+            if !(batch.alerts ?? []).isEmpty { store.planPushes(now: t) }
+            return ok(IngestReply(accepted: batch.cursor, pushesAlerts: store.pushSettings().ready), t)
 
         case ("GET", ["hosts"]):
             try requireReader(r)
@@ -89,6 +91,11 @@ public final class HubService {
             let events = store.events(from: r.query["from"].flatMap(Int64.init), to: r.query["to"].flatMap(Int64.init), hostUUID: r.query["host"],
                                       after: r.query["after"].flatMap(Int64.init), limit: min(r.query["limit"].flatMap(Int.init) ?? 1000, 5000))
             return ok(events, t)
+
+        case ("GET", ["alerts"]):
+            try requireReader(r)
+            let since = r.query["since"].flatMap(Int64.init) ?? t - 7 * 86_400_000
+            return ok(store.fleetAlerts(since: since, hostUUID: r.query["host"], limit: min(r.query["limit"].flatMap(Int.init) ?? 500, 2000)), t)
 
         case ("GET", let p) where p.count == 3 && p[0] == "hosts" && p[2] == "commands":
             // Reserved for remote control. A Mac may ask; in API version 1 the answer is always "nothing".

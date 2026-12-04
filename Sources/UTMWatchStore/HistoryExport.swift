@@ -8,7 +8,7 @@ public extension HistoryStore {
     func uploadCursor() -> UploadCursor? {
         queue.sync {
             guard let s = meta("up_sample_ts"), let p = meta("up_probe_ts"), let e = meta("up_event_id") else { return nil }
-            return UploadCursor(sampleTs: s, probeTs: p, eventId: e)
+            return UploadCursor(sampleTs: s, probeTs: p, eventId: e, alertRev: meta("up_alert_rev"))
         }
     }
 
@@ -19,6 +19,7 @@ public extension HistoryStore {
                 put.bind(1, "up_sample_ts").bind(2, c.sampleTs).run()
                 put.bind(1, "up_probe_ts").bind(2, c.probeTs).run()
                 put.bind(1, "up_event_id").bind(2, c.eventId).run()
+                if let r = c.alertRev { put.bind(1, "up_alert_rev").bind(2, r).run() }
             } catch { FileLog.shared.log("saving upload cursor failed: \(error)") }
         }
     }
@@ -34,7 +35,8 @@ public extension HistoryStore {
 
     /// The next slice of history after `cursor`: at most `limitMs` of samples and of pings, and `maxEvents` events.
     /// The returned batch's `cursor` is where the cursors stand once the hub has stored it.
-    func exportBatch(after cursor: UploadCursor, limitMs: Int64 = 300_000, maxEvents: Int = 500) -> IngestBatch {
+    /// Alerts travel whole: each one that changed after the cursor, up to `maxAlerts`, in its newest form.
+    func exportBatch(after cursor: UploadCursor, limitMs: Int64 = 300_000, maxEvents: Int = 500, maxAlerts: Int = 200) -> IngestBatch {
         queue.sync {
             var b = IngestBatch(cursor: cursor)
             do {
@@ -114,6 +116,9 @@ public extension HistoryStore {
                     b.events.append(.init(ts: eq.int(1), kind: eq.text(2), vmKey: eq.textOrNil(3), label: eq.text(4), detail: eq.textOrNil(5)))
                     b.cursor.eventId = eq.int(0)
                 }
+
+                let alerts = alertRecordsLocked(after: cursor.alertRev ?? 0, limit: maxAlerts)
+                if let last = alerts.last { b.alerts = alerts; b.cursor.alertRev = last.rev }
             } catch {
                 FileLog.shared.log("history export failed: \(error)")
                 return IngestBatch(cursor: cursor)

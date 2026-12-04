@@ -22,6 +22,9 @@ public final class Uploader {
         public var state: State = .starting
         /// When the hub last accepted an upload, by this Mac's clock.
         public var lastSuccess: Int64?
+        /// The hub pushes this fleet's alerts to the phone, as it said in its last answer. nil until it has answered,
+        /// and from a hub that predates fleet pushes.
+        public var hubPushes: Bool?
     }
 
     private let store: HistoryStore
@@ -78,7 +81,7 @@ public final class Uploader {
             cursor = store.uploadCursor(startingAt: now() - backfillMs)
             store.setUploadCursor(cursor)
         }
-        var next = Status(state: .upToDate, lastSuccess: status.lastSuccess)
+        var next = Status(state: .upToDate, lastSuccess: status.lastSuccess, hubPushes: status.hubPushes)
         var batch = store.exportBatch(after: cursor, limitMs: sliceMs)
         for slice in 0..<maxSlices {
             lock.lock(); let (snapshot, link) = live; lock.unlock()
@@ -88,8 +91,11 @@ public final class Uploader {
             switch client.ingest(batch, token: token) {
             case .success(let reply):
                 cursor = reply.accepted
+                // A hub that predates alert records echoes the cursor without the alert position; keep ours.
+                if cursor.alertRev == nil { cursor.alertRev = batch.cursor.alertRev }
                 store.setUploadCursor(cursor)
                 next.lastSuccess = now()
+                next.hubPushes = reply.pushesAlerts ?? false
                 failures = 0; skipUntil = 0
             case .failure(.unreachable):
                 next.state = .unreachable

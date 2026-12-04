@@ -13,8 +13,46 @@ public struct UploadCursor: Codable, Equatable {
     public var sampleTs: Int64
     public var probeTs: Int64
     public var eventId: Int64
-    public init(sampleTs: Int64 = 0, probeTs: Int64 = 0, eventId: Int64 = 0) {
-        self.sampleTs = sampleTs; self.probeTs = probeTs; self.eventId = eventId
+    /// The last alert change sent (the alert table's `rev`). Optional: a hub that predates alert records echoes the
+    /// cursor back without it, and the Mac then keeps its own.
+    public var alertRev: Int64?
+    public init(sampleTs: Int64 = 0, probeTs: Int64 = 0, eventId: Int64 = 0, alertRev: Int64? = nil) {
+        self.sampleTs = sampleTs; self.probeTs = probeTs; self.eventId = eventId; self.alertRev = alertRev
+    }
+}
+
+/// One alert as a Mac raised it, sent whole each time it changes (opened, updated with a finding, closed).
+/// The hub keeps the newest revision of each, keyed by the Mac, `localID` and `opened`.
+public struct AlertRecord: Codable, Equatable {
+    /// The Mac's own row id for the alert.
+    public var localID: Int64
+    /// The row's change number on the Mac; higher is newer.
+    public var rev: Int64
+    public var rule: String
+    /// "risk" or "issue".
+    public var level: String
+    /// A VM key, or "host" for the Mac itself.
+    public var subject: String
+    public var vmKey: String?
+    public var title: String
+    public var what: String
+    public var todo: String
+    public var opened: Int64
+    public var closed: Int64?
+    public var finding: String?
+    public var findingAt: Int64?
+    /// The Mac's rule for this alert says it may go to the phone.
+    public var phone: Bool
+    /// The Mac pushed it to the phone itself (it could not reach the hub at the time).
+    public var pushedLocally: Bool
+    /// A stronger issue about the same thing was open when it opened: nothing new to say.
+    public var outranked: Bool
+    public init(localID: Int64, rev: Int64, rule: String, level: String, subject: String, vmKey: String?, title: String, what: String, todo: String,
+                opened: Int64, closed: Int64? = nil, finding: String? = nil, findingAt: Int64? = nil, phone: Bool = false,
+                pushedLocally: Bool = false, outranked: Bool = false) {
+        self.localID = localID; self.rev = rev; self.rule = rule; self.level = level; self.subject = subject; self.vmKey = vmKey
+        self.title = title; self.what = what; self.todo = todo; self.opened = opened; self.closed = closed; self.finding = finding
+        self.findingAt = findingAt; self.phone = phone; self.pushedLocally = pushedLocally; self.outranked = outranked
     }
 }
 
@@ -74,6 +112,8 @@ public struct IngestBatch: Codable, Equatable {
     public var probes: [[Double?]] = []
     public var link: [Link] = []
     public var events: [Event] = []
+    /// Alerts that changed since the cursor. Absent from Macs that predate it; a hub that predates it ignores it.
+    public var alerts: [AlertRecord]?
     /// The Mac's state right now, for the fleet overview.
     public var snapshot: Snapshot?
     public var linkNow: LinkInfo?
@@ -83,7 +123,7 @@ public struct IngestBatch: Codable, Equatable {
     public init(cursor: UploadCursor) { self.cursor = cursor }
 
     /// True when the batch carries no recorded history (it may still carry the current snapshot).
-    public var hasNoHistory: Bool { samples.isEmpty && host.isEmpty && probes.isEmpty && link.isEmpty && events.isEmpty }
+    public var hasNoHistory: Bool { samples.isEmpty && host.isEmpty && probes.isEmpty && link.isEmpty && events.isEmpty && (alerts ?? []).isEmpty }
 }
 
 public struct EnrollRequest: Codable, Equatable {
@@ -132,7 +172,9 @@ public struct IngestReply: Codable, Equatable {
     public var accepted: UploadCursor
     /// Reserved for remote control; always empty in API version 1.
     public var commands: [String] = []
-    public init(accepted: UploadCursor) { self.accepted = accepted }
+    /// The hub pushes this fleet's alerts to the phone, so the Mac should not push them itself. Absent from older hubs.
+    public var pushesAlerts: Bool?
+    public init(accepted: UploadCursor, pushesAlerts: Bool? = nil) { self.accepted = accepted; self.pushesAlerts = pushesAlerts }
 }
 
 /// One Mac as the fleet overview shows it.
@@ -168,6 +210,37 @@ public struct FleetEvent: Codable, Equatable {
     public init(id: Int64, hostUUID: String, hostName: String, ts: Int64, kind: String, vmKey: String?, label: String, detail: String?, origin: String) {
         self.id = id; self.hostUUID = hostUUID; self.hostName = hostName; self.ts = ts; self.kind = kind
         self.vmKey = vmKey; self.label = label; self.detail = detail; self.origin = origin
+    }
+}
+
+/// An alert as the hub holds it: one a Mac raised, or one the hub raised itself ("stopped reporting").
+public struct FleetAlert: Codable, Equatable {
+    /// The hub's own id.
+    public var id: Int64
+    public var hostUUID: String
+    public var hostName: String
+    public var rule: String
+    public var level: String
+    public var subject: String
+    public var vmKey: String?
+    /// The VM's name as the Mac last reported it; nil for an alert about the Mac itself.
+    public var vmName: String?
+    public var title: String
+    public var what: String
+    public var todo: String
+    public var opened: Int64
+    public var closed: Int64?
+    public var finding: String?
+    /// "agent" for an alert a Mac raised, "hub" for one the hub raised.
+    public var origin: String
+    /// What reached the phone: "none" (not decided yet), "skipped", "sent", "summary" (in a summary push), "ended" (its
+    /// ending was pushed too), "local" (the Mac pushed it itself).
+    public var pushState: String
+    public init(id: Int64, hostUUID: String, hostName: String, rule: String, level: String, subject: String, vmKey: String?, vmName: String?,
+                title: String, what: String, todo: String, opened: Int64, closed: Int64?, finding: String?, origin: String, pushState: String) {
+        self.id = id; self.hostUUID = hostUUID; self.hostName = hostName; self.rule = rule; self.level = level; self.subject = subject
+        self.vmKey = vmKey; self.vmName = vmName; self.title = title; self.what = what; self.todo = todo; self.opened = opened
+        self.closed = closed; self.finding = finding; self.origin = origin; self.pushState = pushState
     }
 }
 

@@ -344,7 +344,17 @@ let offeredTools: [[String: Any]] = {
         tool["inputSchema"] = schema
         out.append(tool)
     }
-    return out + alertTools
+    // In a fleet, alerts can be read for another Mac, or for every Mac at once, from the hub.
+    return out + alertTools.map { tool in
+        guard tool["name"] as? String == "list_alerts" else { return tool }
+        var t = tool
+        var schema = t["inputSchema"] as? [String: Any] ?? [:]
+        var properties = schema["properties"] as? [String: Any] ?? [:]
+        properties["mac"] = ["type": "string", "description": "Which Mac's alerts: a name or UUID from list_macs, or \"all\" for every Mac in the fleet (each alert then names its Mac, and \"pushedToPhone\" says what the phone was told). Leave out for the Mac this server runs on."]
+        schema["properties"] = properties
+        t["inputSchema"] = schema
+        return t
+    }
 }()
 
 func callTool(_ name: String, _ args: [String: Any]) throws -> Any {
@@ -368,6 +378,39 @@ func callTool(_ name: String, _ args: [String: Any]) throws -> Any {
             }
             return d
         }, "note": "State is as of each Mac's last upload. Pass a Mac's name as \"mac\" to the other tools to look into it."]
+    }
+    if name == "list_alerts", let wanted = (args["mac"] as? String)?.trimmingCharacters(in: .whitespaces), !wanted.isEmpty {
+        try requireAgentAccess()
+        let (client, token, hosts) = try fleetHosts()
+        let since = try (args["since"] as? String).map { try parseTime($0, now: now) } ?? now - 7 * 86_400_000
+        var host: String?
+        if wanted.lowercased() != "all" {
+            let matches = hosts.filter { $0.uuid.caseInsensitiveCompare(wanted) == .orderedSame || $0.name.caseInsensitiveCompare(wanted) == .orderedSame }
+            guard matches.count == 1, let h = matches.first else {
+                throw ToolError(message: matches.isEmpty ? "No Mac named \"\(wanted)\" in the fleet. Known: \(hosts.map(\.name).joined(separator: ", "))."
+                                                          : "\(matches.count) Macs are named \"\(wanted)\". Use the UUID instead.")
+            }
+            host = h.uuid
+        }
+        let alerts: [FleetAlert]
+        switch client.alerts(since: since, hostUUID: host, token: token) {
+        case .success(let list): alerts = list
+        case .failure(.rejected(404, _)): throw ToolError(message: "The fleet's hub is older than this app and keeps no alerts. Update the hub.")
+        case .failure(let f): throw hubError(f)
+        }
+        let list = alerts.map { a -> [String: Any] in
+            var d: [String: Any] = ["mac": a.hostName, "level": a.level, "rule": a.rule, "title": a.title, "what": a.what, "began": iso(a.opened),
+                                    "state": a.closed == nil ? "open" : "ended", "raisedBy": a.origin == "hub" ? "the hub" : "the Mac",
+                                    "pushedToPhone": ["sent": "yes", "ended": "yes, and its ending", "summary": "yes, in a summary push",
+                                                      "local": "yes, by the Mac itself", "skipped": "no", "none": "not decided yet"][a.pushState] ?? a.pushState]
+            if !a.todo.isEmpty { d["whatToDo"] = a.todo }
+            if let name = a.vmName ?? a.vmKey { d["vm"] = name }
+            if let closed = a.closed { d["ended"] = iso(closed); d["lastedMinutes"] = max(1, Int((closed - a.opened) / 60_000)) }
+            if let f = a.finding { d["aiFinding"] = f }
+            return d
+        }
+        return ["open": list.filter { $0["state"] as? String == "open" }, "ended": list.filter { $0["state"] as? String == "ended" },
+                "note": "Use get_moment or summarize with the same \"mac\" around an alert's \"began\" time to see the readings behind it."]
     }
     if name == "list_alerts" {
         let store = try openStore()

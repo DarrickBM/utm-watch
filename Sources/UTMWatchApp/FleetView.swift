@@ -48,6 +48,7 @@ struct FleetOverview: View {
 
     private func needsAttention(_ host: HostStatus) -> Bool {
         if host.state != "online" { return true }
+        if let open = fleet.openAlerts[host.uuid], open.issues + open.risks > 0 { return true }
         if let skew = host.skewMs, abs(skew) > 5000 { return true }
         guard let snap = host.snapshot else { return false }
         if let m = shownUsage(host), Explain.cpu(m) != nil || Explain.disk(m) != nil { return true }
@@ -213,6 +214,13 @@ struct FleetOverview: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Capsule().fill((pill.warn ? Color.orange : Color.primary).opacity(pill.warn ? 0.18 : 0.08)))
                             .foregroundStyle(pill.warn ? Color.orange : Color.secondary).fixedSize()
+                    }
+                    ForEach(alertPills(host), id: \.text) { pill in
+                        Text(pill.text).font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(AlertStyle.color(pill.level).opacity(0.2)))
+                            .foregroundStyle(.primary).fixedSize()
+                            .help("Alerts open on this Mac now")
                     }
                 }
                 .padding(.trailing, 10)
@@ -389,6 +397,15 @@ struct FleetOverview: View {
             out.append(("Clock \(FleetOverview.span(abs(skew))) \(skew > 0 ? "behind" : "ahead")", true))
         }
         if let v = host.appVersion, let newest = newestVersion, AppVersion.isNewer(newest, than: v) { out.append(("Older version", false)) }
+        return out
+    }
+
+    /// The Mac's open alerts, in their own colours: "2 issues", "1 risk".
+    private func alertPills(_ host: HostStatus) -> [(text: String, level: AlertLevel)] {
+        guard let open = fleet.openAlerts[host.uuid] else { return [] }
+        var out: [(String, AlertLevel)] = []
+        if open.issues > 0 { out.append(("\(open.issues) issue\(open.issues == 1 ? "" : "s")", .issue)) }
+        if open.risks > 0 { out.append(("\(open.risks) risk\(open.risks == 1 ? "" : "s")", .risk)) }
         return out
     }
 
@@ -661,5 +678,116 @@ struct FleetSettingsSection: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         copied = what
+    }
+}
+
+/// On the hub Mac: the hub pushes every Mac's alerts to the phone, with one Bark key for the whole fleet.
+struct FleetPhoneSection: View {
+    @ObservedObject var fleet: FleetController
+
+    @State private var keys = ""
+    @State private var loaded = false
+    @State private var testing = false
+    @State private var testResult: (ok: Bool, text: String)?
+    @State private var savedKey = ""
+
+    private var s: PushSettings { fleet.push ?? PushSettings() }
+
+    private func set(_ change: (inout PushSettings) -> Void) {
+        var p = s
+        change(&p)
+        fleet.setPush(p)
+    }
+
+    private func toggle(_ path: WritableKeyPath<PushSettings, Bool>) -> Binding<Bool> {
+        Binding(get: { s[keyPath: path] }, set: { v in set { $0[keyPath: path] = v } })
+    }
+
+    var body: some View {
+        Section {
+            Toggle(isOn: toggle(\.on)) {
+                Text("Push fleet alerts to my iPhone with Bark")
+                Text("The hub sends them, so a Mac that goes silent is still reported. Macs in the fleet stop pushing by themselves.")
+            }
+            if s.on {
+                SecureField(text: $keys, prompt: Text("From the address Bark shows; several separated by commas")) { Text("Device keys") }
+                    .onChange(of: keys) { keysChanged() }
+                    .accessibilityLabel("Bark device keys")
+                TextField(text: Binding(get: { s.server }, set: { v in set { $0.server = v.isEmpty ? BarkPush.defaultServer : v } }),
+                          prompt: Text(BarkPush.defaultServer)) { Text("Server") }
+                    .accessibilityLabel("Bark server address")
+                LabeledContent {
+                    HStack {
+                        if !savedKey.isEmpty, !s.keys.contains(savedKey) {
+                            Button("Use this Mac's key") { keys = ([keys] + [savedKey]).filter { !$0.isEmpty }.joined(separator: ", ") }
+                        }
+                        Button(testing ? "Sending…" : "Send a test") { test() }.disabled(testing || s.keys.isEmpty)
+                    }
+                } label: {
+                    if let r = testResult {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: r.ok ? "checkmark" : "exclamationmark.triangle.fill").foregroundStyle(r.ok ? Color.green : Color.orange)
+                            Text(r.text).textSelection(.enabled)
+                        }
+                    } else {
+                        Text(lastText).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: toggle(\.issues)) { Text("Issues"); Text("Broken now: a disk full, a VM stopped, memory critical") }
+                Toggle(isOn: toggle(\.risks)) { Text("Risks"); Text("Will break if it carries on: a VM at its CPU limit, a disk filling") }
+                Toggle(isOn: toggle(\.offline)) {
+                    Text("Macs that stop reporting")
+                    Text("After \(s.offlineMinutes) minutes of silence, not when a Mac says it is going to sleep. Its return is always pushed.")
+                }
+                Toggle(isOn: toggle(\.findings)) { Text("Add the AI agent's finding"); Text("The same push is updated once a Mac's agent has looked into it") }
+                Toggle(isOn: toggle(\.endings)) { Text("Also push when an alert ends"); Text("Only for alerts whose start was pushed") }
+                Toggle(isOn: toggle(\.urgent)) { Text("Issues break through Focus"); Text("Sent as time-sensitive, so they show while a Focus is on") }
+            }
+        } header: {
+            Text("Phone")
+        } footer: {
+            if s.on {
+                Text("Which rules may reach the phone is still chosen on each Mac, in its Alert rules. More than five alerts within two minutes arrive as one push. Alerts a Mac sends late, after they ended, are not pushed.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onAppear {
+            if !loaded { keys = s.keys.joined(separator: ", "); loaded = true }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let k = BarkSender.savedKey()
+                DispatchQueue.main.async { savedKey = k }
+            }
+        }
+    }
+
+    private var lastText: String {
+        guard let last = fleet.pushLast else { return "Open Bark on the phone and copy the key from the address it shows. Give one key per phone. The keys are kept in the hub's database on this Mac." }
+        let ms = Date().msSince1970 - last.at
+        let when = ms < 60_000 ? "just now" : "\(AlertStyle.length(ms)) ago"
+        if let failure = last.failure { return "Last push \(when) failed: \(failure)" + (last.willRetry ? " It will be tried again." : "") }
+        return "Last push delivered \(when)."
+    }
+
+    /// Pasted addresses are taken apart into the server and the key; the keys are saved as they are typed.
+    private func keysChanged() {
+        guard loaded else { return }
+        var server: String?
+        let parsed = keys.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { part -> String in
+            let p = BarkPush.parse(String(part))
+            if let found = p.server { server = found }
+            return p.key
+        }.filter { !$0.isEmpty }
+        guard parsed != s.keys || (server != nil && server != s.server) else { return }
+        set { $0.keys = parsed; if let server { $0.server = server } }
+        if keys.contains("://") { keys = parsed.joined(separator: ", ") }
+    }
+
+    private func test() {
+        testing = true; testResult = nil
+        fleet.testPush(s) { failure in
+            testing = false
+            testResult = failure.map { (false, $0) } ?? (true, "Sent. Check \(s.keys.count == 1 ? "your phone" : "each phone").")
+        }
     }
 }

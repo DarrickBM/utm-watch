@@ -12,5 +12,9 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - hub-data:/data
+    # Alerts to your iPhone through Bark, for every Mac in the fleet. Or: docker compose exec hub utmwatch-hub push set --on --key <key>
+    # environment:
+    #   UTMWATCH_BARK_KEY: "your-device-key"        # several phones: separate keys with commas
+    #   UTMWATCH_BARK_SERVER: "https://api.day.app"
 volumes:
   hub-data:

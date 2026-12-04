@@ -73,11 +73,15 @@ public final class HistoryStore {
         try loadCaches()
     }
 
-    private func addColumnIfMissing(table: String, column: String, type: String) throws {
+    func hasColumn(table: String, column: String) throws -> Bool {
         let q = try db.prepare("SELECT count(*) FROM pragma_table_info('\(table)') WHERE name = '\(column)'")
         let present = q.step() && q.int(0) > 0
         q.reset()
-        if !present { try db.exec("ALTER TABLE \(table) ADD COLUMN \(column) \(type)") }
+        return present
+    }
+
+    func addColumnIfMissing(table: String, column: String, type: String) throws {
+        if try !hasColumn(table: table, column: column) { try db.exec("ALTER TABLE \(table) ADD COLUMN \(column) \(type)") }
     }
 
     private func createSchema() throws {

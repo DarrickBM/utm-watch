@@ -93,9 +93,26 @@ struct PhoneSection: View {
 
     var body: some View {
         Section {
+            if center.hubPushes {
+                LabeledContent {
+                    EmptyView()
+                } label: {
+                    Label {
+                        Text("Pushes come from your fleet's hub")
+                        Text("This Mac's alerts reach your phone through the hub, which also tells you if this Mac stops reporting. Choose what is pushed in the hub Mac's Settings › Fleet.")
+                    } icon: {
+                        Image(systemName: "iphone").foregroundStyle(.tint)
+                    }
+                }
+            }
             Toggle(isOn: $settings.barkOn) {
-                Text("Push alerts to my iPhone with Bark")
-                Text("Bark is a free app for iPhone and iPad. It has no Android version.")
+                if center.hubPushes {
+                    Text("Push issues myself while the hub cannot be reached")
+                    Text("After 5 minutes without the hub, using a Bark key of this Mac's own. The hub does not push them again. Not needed: the hub reports a Mac that goes silent.")
+                } else {
+                    Text("Push alerts to my iPhone with Bark")
+                    Text("Bark is a free app for iPhone and iPad. It has no Android version.")
+                }
             }
             if settings.barkOn {
                 SecureField(text: $key, prompt: Text("From the address Bark shows")) { Text("Device key") }
@@ -239,6 +256,7 @@ struct FleetSettingsView: View {
     var body: some View {
         Form {
             FleetSettingsSection(fleet: fleet, settings: settings, onOpenFleet: onOpenFleet)
+            if settings.hostHub, fleet.hubRunning, fleet.push != nil { FleetPhoneSection(fleet: fleet) }
         }
         .formStyle(.grouped)
         .settingsPageFrame()

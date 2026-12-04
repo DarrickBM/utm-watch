@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import UserNotifications
 import UTMWatchCore
+import UTMWatchFleet
 import UTMWatchStore
 
 /// Everything about alerts on this Mac: runs the engine on each reading, keeps the open and recent alerts, sends
@@ -20,6 +21,8 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
     @Published private(set) var suggestions: [AlertAI.Suggestion] = []
     /// Alerts the agent is looking into right now, by alert key.
     @Published private(set) var investigating: Set<String> = []
+    /// This Mac reports to a hub that pushes the fleet's alerts to the phone, so it does not push them itself.
+    @Published private(set) var hubPushes = false
 
     /// Puts alert openings and endings on the timeline.
     var onEvents: (([HistoryEvent]) -> Void)?
@@ -40,6 +43,12 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
     private var lastBaselines = Date.distantPast
     private var demo = false
     private static let maxInvestigationsPerDay = 20
+    /// When the hub last took an upload. Kept across launches, so an alert in the first seconds after a launch goes
+    /// the same way as the ones before it.
+    private var hubReachedAt: Int64 { get { (defaults.object(forKey: "fleetHubReached") as? NSNumber)?.int64Value ?? 0 }
+                                      set { defaults.set(NSNumber(value: newValue), forKey: "fleetHubReached") } }
+    /// How long the hub may be out of reach before this Mac pushes issues itself.
+    static let hubGraceMs: Int64 = 5 * 60_000
 
     /// The worst open alert's level; nil when all is clear. Drives the menu bar mark.
     var level: AlertLevel? { open.contains { $0.level == .issue } ? .issue : (open.isEmpty ? nil : .risk) }
@@ -60,6 +69,7 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
         }
         super.init()
         pushed = Set(defaults.stringArray(forKey: "barkPushed") ?? [])
+        hubPushes = defaults.bool(forKey: "fleetHubPushes")
         suggestions = suggestions.filter { s in rules.contains { $0.kind == s.kind && ($0.minutes != s.rule.minutes || $0.value != s.rule.value) } }
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
     }
@@ -130,13 +140,18 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
                 FileLog.shared.log("alert opened: \(a.level.rawValue) \(a.title)")
                 events.append(HistoryEvent(ts: Date().msSince1970, kind: a.level == .issue ? HistoryEvent.alertIssue : HistoryEvent.alertRisk,
                                            vmKey: a.vmKey, label: "\(a.level.title): \(a.title)"))
-                if let store { io.async { [weak self] in self?.ids[a.key] = store.insertAlert(a) } }
                 // A risk that opens while its issue is already open says nothing new.
                 let outranked = AlertKind(rawValue: a.rule)?.escalation.map { self.engine.open[Alert.key(rule: $0.rawValue, subject: a.subject)] != nil } ?? false
+                let phone = rules.first(where: { $0.id == a.rule })?.phone == true
+                if let store { io.async { [weak self] in self?.ids[a.key] = store.insertAlert(a, phone: phone, outranked: outranked) } }
                 if !outranked {
                     notify(a)
-                    push(a)
-                    if settings.barkOn, rules.first(where: { $0.id == a.rule })?.phone == true { pushed.insert(pushedKey(a)) }
+                    if phone, settings.barkOn, mayPushItself(a) {
+                        push(a)
+                        pushed.insert(pushedKey(a))
+                        // Tells the hub, so it does not push the same alert again once it hears of it.
+                        if let store { io.async { [weak self] in if let id = self?.ids[a.key] { store.markAlertPushedLocally(id: id) } } }
+                    }
                 }
                 if a.level == .issue { investigate(a.key) }
             case .updated(let a):
@@ -324,6 +339,27 @@ final class AlertCenter: NSObject, ObservableObject, UNUserNotificationCenterDel
                                    body: body ?? (a.finding.map { "\(a.what) \($0)" } ?? "\(a.what) \(a.todo)"),
                                    level: level ?? (a.level == .issue && settings.barkUrgentIssues ? .timeSensitive : .active),
                                    id: BarkSender.pushID(alertKey: a.key, opened: a.opened, suffix: idSuffix)))
+    }
+
+    /// Whether this Mac pushes an alert that just opened itself. Not while its hub pushes for the fleet; but when that
+    /// hub has been out of reach for a while, issues go out from here, so the phone still hears of them.
+    private func mayPushItself(_ a: Alert) -> Bool {
+        guard hubPushes else { return true }
+        return a.level == .issue && Date().msSince1970 - hubReachedAt > AlertCenter.hubGraceMs
+    }
+
+    /// What the uploader last said; nil when this Mac is not reporting to a hub.
+    func fleetStatus(_ status: Uploader.Status?) {
+        guard let status else {
+            if hubPushes { hubPushes = false; defaults.set(false, forKey: "fleetHubPushes") }
+            return
+        }
+        if let last = status.lastSuccess { hubReachedAt = last }
+        if let pushes = status.hubPushes, pushes != hubPushes {
+            hubPushes = pushes
+            defaults.set(pushes, forKey: "fleetHubPushes")
+            FileLog.shared.log(pushes ? "bark: the fleet's hub pushes alerts; this Mac stops pushing its own" : "bark: the fleet's hub does not push; this Mac pushes its own")
+        }
     }
 
     /// Alerts whose opening went to the phone, by alert key and opening time. Only these get an "ended" push, and

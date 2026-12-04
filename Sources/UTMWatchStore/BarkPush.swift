@@ -39,8 +39,10 @@ public enum BarkPush {
         public var level: Level
         /// Pushes with the same id replace one another on the phone, so a later one updates the first.
         public var id: String?
-        public init(title: String, body: String, level: Level = .active, id: String? = nil) {
-            self.title = title; self.body = body; self.level = level; self.id = id
+        /// Bark files pushes of one group together; nil files them under "UTM Watch".
+        public var group: String?
+        public init(title: String, body: String, level: Level = .active, id: String? = nil, group: String? = nil) {
+            self.title = title; self.body = body; self.level = level; self.id = id; self.group = group
         }
     }
 
@@ -52,7 +54,7 @@ public enum BarkPush {
         while base.hasSuffix("/") { base.removeLast() }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, let url = URL(string: base + "/push"), url.scheme == "http" || url.scheme == "https", url.host != nil else { return nil }
-        var json: [String: Any] = ["device_key": key, "title": m.title, "body": m.body, "group": "UTM Watch",
+        var json: [String: Any] = ["device_key": key, "title": m.title, "body": m.body, "group": m.group ?? "UTM Watch",
                                    "level": m.level.rawValue]
         if let id = m.id { json["id"] = id }
         guard let body = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) else { return nil }

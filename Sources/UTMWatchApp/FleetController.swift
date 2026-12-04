@@ -33,9 +33,15 @@ final class FleetController: ObservableObject {
     @Published private(set) var hubError: String?
     @Published private(set) var enrolled: [HostStatus] = []
     @Published var pairingCode: String?
+    /// The hosted hub's phone pushes, as saved in its database; nil while no hub runs here.
+    @Published private(set) var push: PushSettings?
+    @Published private(set) var pushLast: PushOutcome?
     @Published private(set) var net: NetState = .off
     // The fleet view
     @Published private(set) var hosts: [HostStatus] = []
+    /// Open alerts per Mac (by UUID), as the hub holds them. Empty with a hub that predates fleet alerts.
+    @Published private(set) var openAlerts: [String: AlertCount] = [:]
+    struct AlertCount: Equatable { var issues = 0, risks = 0 }
     @Published private(set) var hostsError: String?
     @Published private(set) var loadedOnce = false
     @Published private(set) var updatedAt: Date?
@@ -122,7 +128,7 @@ final class FleetController: ObservableObject {
         if viewActive { pollHosts() }
         if tick % 3 == 0 {
             pollEvents()
-            if hubRunning { refreshEnrolled() }
+            if hubRunning { refreshEnrolled(); loadPush() }
         }
     }
 
@@ -145,9 +151,15 @@ final class FleetController: ObservableObject {
 
     /// Starts, restarts or stops the uploader to match the identity, the pause switch and the network helper.
     private func syncUploader() {
-        model?.detachFleet()
+        model?.detachFleet(leaving: false)
         upload = nil
-        guard let id = identity, !id.hostToken.isEmpty, !settings.fleetReportingPaused, let client = client(for: id) else { return }
+        guard let id = identity, !id.hostToken.isEmpty, !settings.fleetReportingPaused else {
+            // Not reporting: the hub has none of this Mac's alerts, so the phone hears of them from here.
+            model?.alerts.fleetStatus(nil)
+            return
+        }
+        // The private network is still starting: this is only a pause, and the hub's push choice still stands.
+        guard let client = client(for: id) else { return }
         model?.attachFleet(identity: id, client: client) { [weak self] status in self?.upload = status }
     }
 
@@ -343,6 +355,7 @@ final class FleetController: ObservableObject {
                 self.identity = id
                 self.syncUploader()
                 self.refreshEnrolled()
+                self.loadPush()
                 self.pollHosts()
                 // The private network helper has to forward the hub's port; restart it now that the hub is up.
                 if self.hubConfig.authKey != nil || FileManager.default.fileExists(atPath: self.netDirectory) { self.startNet(key: nil) }
@@ -365,7 +378,7 @@ final class FleetController: ObservableObject {
 
     private func stopHub() {
         let p = hubProcess
-        hubProcess = nil; hubRunning = false; hubStore = nil; enrolled = []; pairingCode = nil
+        hubProcess = nil; hubRunning = false; hubStore = nil; enrolled = []; pairingCode = nil; push = nil; pushLast = nil
         p?.terminate()
         FileLog.shared.log("fleet: hub stopped")
     }
@@ -384,6 +397,36 @@ final class FleetController: ObservableObject {
         work.async { [weak self] in
             let list = store.hosts(now: Date().msSince1970)
             DispatchQueue.main.async { self?.enrolled = list }
+        }
+    }
+
+    // MARK: Phone pushes from the hub
+
+    func loadPush() {
+        guard let store = hubStore else { return }
+        work.async { [weak self] in
+            let s = store.pushSettings(), last = store.lastPushOutcome()
+            DispatchQueue.main.async {
+                guard let self, self.hubStore === store else { return }
+                if self.push != s { self.push = s }
+                if self.pushLast != last { self.pushLast = last }
+            }
+        }
+    }
+
+    /// Saved straight into the hub's database; the hub reads it before every round.
+    func setPush(_ s: PushSettings) {
+        guard let store = hubStore else { return }
+        push = s
+        work.async { store.setPushSettings(s) }
+    }
+
+    /// Sends a test push to every phone now. Calls back on the main thread with nil, or why it failed.
+    func testPush(_ s: PushSettings, completion: @escaping (String?) -> Void) {
+        guard let store = hubStore else { return completion("The hub is not running.") }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = HubPusher(store: store).test(settings: s, hubName: FleetController.defaultName)
+            DispatchQueue.main.async { completion(failure) }
         }
     }
 
@@ -550,11 +593,21 @@ final class FleetController: ObservableObject {
         }
         work.async { [weak self] in
             let result = client.hosts(token: token)
+            var counts: [String: AlertCount] = [:]
+            if case .success = result, case .success(let open) = client.alerts(since: Date().msSince1970, token: token) {
+                // A risk is not counted while an issue about the same thing is open, as on each Mac.
+                let issues = Set(open.filter { $0.closed == nil && $0.level == "issue" }.map { "\($0.hostUUID)|\($0.subject)" })
+                for a in open where a.closed == nil {
+                    if a.level == "issue" { counts[a.hostUUID, default: AlertCount()].issues += 1 }
+                    else if !issues.contains("\(a.hostUUID)|\(a.subject)") { counts[a.hostUUID, default: AlertCount()].risks += 1 }
+                }
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case .success(let list):
                     self.hosts = list; self.hostsError = nil; self.loadedOnce = true; self.updatedAt = Date()
+                    if self.openAlerts != counts { self.openAlerts = counts }
                     if let uuid = self.selected {
                         if let host = list.first(where: { $0.uuid == uuid }) {
                             self.mirror.showRemote(host.snapshot); self.mirror.link = host.link

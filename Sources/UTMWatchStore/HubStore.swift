@@ -13,10 +13,10 @@ public enum HubError: Error, Equatable {
 /// All access is serialized on an internal queue; every method is synchronous.
 public final class HubStore {
     public let path: String
-    private let db: Database
-    private let queue = DispatchQueue(label: "utmwatch.hub")
+    let db: Database
+    let queue = DispatchQueue(label: "utmwatch.hub")
 
-    public static let schemaVersion: Int64 = 4
+    public static let schemaVersion: Int64 = 5
     /// A Mac that has not uploaded for this long is shown as offline.
     public static let offlineAfterMs: Int64 = 60_000
     /// Rows stamped further ahead of the hub's clock than this are dropped: a badly wrong clock must not plant "future" history.
@@ -52,6 +52,8 @@ public final class HubStore {
                 try db.exec("ALTER TABLE \(table) ADD COLUMN disk_size REAL")
             }
         }
+        // 5: the fleet's alerts, what the phone was told about them, and the hub's own settings.
+        if found < 5 { try createV5() }
         try db.exec("PRAGMA user_version = \(HubStore.schemaVersion)")
     }
 
@@ -263,6 +265,8 @@ public final class HubStore {
                     insEvent.bind(1, hostID).bind(2, e.ts).bind(3, e.kind).bind(4, e.vmKey ?? "").bind(5, e.label).bind(6, e.detail).run()
                 }
 
+                try storeAlertsLocked(b.alerts ?? [], hostID: hostID, now: now)
+
                 // Rollups advance per host and per stream: a Mac catching up after an outage sends old minutes,
                 // and its samples and pings do not arrive in step.
                 let state = try db.prepare("SELECT rolled_sample, rolled_probe, interval_s FROM host WHERE id = ?").bind(1, hostID)
@@ -405,6 +409,7 @@ public final class HubStore {
                     try db.prepare("DELETE FROM \(table) WHERE minute < ?").bind(1, rollupCutoff / 60000).run()
                 }
                 try db.prepare("DELETE FROM event WHERE ts < ?").bind(1, rollupCutoff).run()
+                try db.prepare("DELETE FROM fleet_alert WHERE closed IS NOT NULL AND closed < ?").bind(1, rollupCutoff).run()
                 try db.prepare("DELETE FROM enroll_token WHERE expires < ?").bind(1, rawCutoff).run()
                 // VM processes that were never matched to a UTM bundle get a new key on every start; drop the ones with no history left.
                 try db.exec("""
