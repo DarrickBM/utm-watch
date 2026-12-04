@@ -174,7 +174,14 @@ Small, but it falls out of the table for free:
 
 - The fleet overview's "Needs attention" filter uses open fleet alerts instead of guessing from events, and each Mac
   row shows its open issue and risk counts in the alert colours.
-- API: `GET /v1/alerts?since=&host=` for readers.
+- **Alerts tab** in the fleet window, beside Macs, counting open alerts: every alert the hub holds (90 days), open ones
+  first and then one group per day, each with its level, Mac and VM, when it began, how long it lasted and what the
+  phone was told. A search (every word must appear in the title, text, AI finding, Mac or VM), Issues/Risks, one Mac,
+  and a period of 24 hours to 90 days narrow it; the hub does the searching and returns at most 500. Beside the list,
+  the chosen alert in full, with "Show this moment" (that Mac's history at the moment it began) and "Open <Mac>".
+  Approved from the canvas prototype on 2026-12-04.
+- Storage: an alert is about 0.5 KB, so 90 days of a busy fleet is a few megabytes; the hub's size is its readings.
+- API: `GET /v1/alerts?since=&host=&q=&level=&limit=` for readers.
 - MCP: in a fleet, `list_alerts` takes `mac` (a name, a UUID, or `"all"`), read from the hub, and says what the phone
   was told about each alert.
 

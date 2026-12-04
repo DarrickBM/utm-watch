@@ -74,6 +74,8 @@ live; "now" is that Mac's newest sample; there is no rename pencil (names are ch
 
 **Menu.** "Open Fleet" sits under "Open UTM Watch" and is always there.
 
+**Alerts tab.** Beside the Macs, every Mac's alerts as the hub keeps them, searchable; see `DESIGN-hub-push.md` §9.
+
 **Phone.** The hub can push every Mac's alerts to the phone with one Bark key, and pushes "stopped reporting" for a Mac
 that goes silent. See `DESIGN-hub-push.md`.
 

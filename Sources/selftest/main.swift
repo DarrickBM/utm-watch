@@ -1229,6 +1229,21 @@ do {
         answers = [(200, #"{"code":400,"message":"bad key"}"#)]
         check(pusher.test(settings: settings, hubName: "studio") == "bad key", "a test push says why it failed")
 
+        // Searching the history.
+        func search(_ query: [String: String]) -> [FleetAlert] {
+            FleetAPI.decode(FleetReply<[FleetAlert]>.self, from: service.handle(HubRequest(method: "GET", path: "/v1/alerts", query: query, bearer: reader)).body)?.data ?? []
+        }
+        let everything = search(["since": "0", "limit": "2000"])
+        check(everything.count > 20 && everything.first?.closed == nil, "the history lists open alerts first")
+        check(search(["since": "0", "q": "vm 7"]).map(\.title) == ["VM 7 stopped"], "every word of a search must match")
+        check(search(["since": "0", "q": "STUDIO stopped"]).allSatisfy { $0.hostName == "Studio" } && !search(["since": "0", "q": "studio"]).isEmpty,
+              "a search matches the Mac's name, ignoring case")
+        check(search(["since": "0", "q": "disk filled"]).allSatisfy { $0.finding == "The disk filled." } && search(["since": "0", "q": "disk filled"]).count == 2, "a search finds the AI agent's finding")
+        check(search(["since": "0", "q": "100%_"]).isEmpty, "wildcards in a search are taken literally")
+        check(search(["since": "0", "level": "risk"]).allSatisfy { $0.level == "risk" } && !search(["since": "0", "level": "risk"]).isEmpty, "the history can show risks only")
+        check(search(["since": "0", "host": "uuid-b"]).allSatisfy { $0.hostUUID == "uuid-b" }, "and one Mac only")
+        check(search(["since": "0", "limit": "3"]).count == 3, "and is limited in size")
+
         // Pushes off, revoked Macs.
         settings.on = false; hub.setPushSettings(settings)
         _ = upload(tokenA, [record(subject: "/vm/10", title: "VM 10 stopped")])

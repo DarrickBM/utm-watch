@@ -95,7 +95,8 @@ public final class HubService {
         case ("GET", ["alerts"]):
             try requireReader(r)
             let since = r.query["since"].flatMap(Int64.init) ?? t - 7 * 86_400_000
-            return ok(store.fleetAlerts(since: since, hostUUID: r.query["host"], limit: min(r.query["limit"].flatMap(Int.init) ?? 500, 2000)), t)
+            return ok(store.fleetAlerts(since: since, hostUUID: r.query["host"], query: r.query["q"], level: r.query["level"],
+                                        limit: min(max(r.query["limit"].flatMap(Int.init) ?? 500, 1), 2000)), t)
 
         case ("GET", let p) where p.count == 3 && p[0] == "hosts" && p[2] == "commands":
             // Reserved for remote control. A Mac may ask; in API version 1 the answer is always "nothing".

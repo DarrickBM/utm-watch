@@ -174,6 +174,7 @@ case "serve":
     router.get("v1/hosts/{uuid}/history", use: handle)
     router.get("v1/hosts/{uuid}/commands", use: handle)
     router.get("v1/events", use: handle)
+    router.get("v1/alerts", use: handle)
 
     // Retention: at start, then hourly.
     let pruner = Task {

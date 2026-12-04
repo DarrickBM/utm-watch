@@ -367,16 +367,25 @@ public extension HubStore {
     // MARK: Reading
 
     /// Open alerts first (newest first), then those that ended at or after `since`, newest first. Revoked Macs are left out.
-    func fleetAlerts(since: Int64, hostUUID: String? = nil, limit: Int = 500) -> [FleetAlert] {
+    /// `query` keeps alerts whose title, text, AI finding, Mac or VM contains it, ignoring case; every word must match.
+    /// `level` is "issue" or "risk" to keep only those.
+    func fleetAlerts(since: Int64, hostUUID: String? = nil, query: String? = nil, level: String? = nil, limit: Int = 500) -> [FleetAlert] {
         queue.sync {
             var out: [FleetAlert] = []
+            let words = (query ?? "").lowercased().split(whereSeparator: \.isWhitespace).prefix(8).map(String.init)
+            // One condition per word, each over every field. LIKE's own wildcards in the words are matched literally.
+            let match = words.indices.map { i in
+                "instr(lower(a.title || ' ' || a.what || ' ' || a.todo || ' ' || coalesce(a.finding, '') || ' ' || h.name || ' ' || coalesce(v.name, '') || ' ' || coalesce(a.vm_key, '')), ?\(i + 5)) > 0"
+            }
             guard let q = try? db.prepare("""
                 SELECT a.id, h.uuid, h.name, a.rule, a.level, a.subject, a.vm_key, v.name, a.title, a.what, a.todo, a.opened, a.closed, a.finding,
                        a.origin, a.push_state
                 FROM fleet_alert a JOIN host h ON h.id = a.host_id LEFT JOIN vm v ON v.host_id = a.host_id AND v.key = a.vm_key
-                WHERE h.revoked = 0 AND (a.closed IS NULL OR a.closed >= ?1) AND (?2 IS NULL OR h.uuid = ?2)
+                WHERE h.revoked = 0 AND (a.closed IS NULL OR a.closed >= ?1) AND (?2 IS NULL OR h.uuid = ?2) AND (?4 IS NULL OR a.level = ?4)
+                \(match.map { " AND " + $0 }.joined())
                 ORDER BY a.closed IS NOT NULL, a.opened DESC LIMIT ?3
-                """).bind(1, since).bind(2, hostUUID).bind(3, Int64(limit)) else { return out }
+                """).bind(1, since).bind(2, hostUUID).bind(3, Int64(limit)).bind(4, level == "issue" || level == "risk" ? level : nil) else { return out }
+            for (i, w) in words.enumerated() { q.bind(Int32(i + 5), w) }
             while q.step() {
                 out.append(FleetAlert(id: q.int(0), hostUUID: q.text(1), hostName: q.text(2), rule: q.text(3), level: q.text(4), subject: q.text(5),
                                       vmKey: q.textOrNil(6), vmName: q.textOrNil(7), title: q.text(8), what: q.text(9), todo: q.text(10),

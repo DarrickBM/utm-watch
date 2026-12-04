@@ -393,13 +393,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Debug aid: `--snapshot-fleet <png>` opens the fleet window and writes a picture of it after `--snapshot-delay` seconds.
-    /// `--snapshot-fleet-host <name>` first drills into that Mac; `--snapshot-fleet-size <w> <h>` sizes the window.
+    /// `--snapshot-fleet-host <name>` first drills into that Mac; `--snapshot-fleet-size <w> <h>` sizes the window;
+    /// `--snapshot-fleet-tab alerts` shows the Alerts list.
     private func runDebugFleetSnapshot() {
         let args = CommandLine.arguments
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         guard let path = value("--snapshot-fleet") else { return }
         let delay = value("--snapshot-delay").flatMap(Double.init) ?? 8
         showFleet()
+        // `--snapshot-fleet-tab alerts` pictures the Alerts list instead of the Macs.
+        if value("--snapshot-fleet-tab") == "alerts" { fleet.tab = .alerts }
         if let k = args.firstIndex(of: "--snapshot-fleet-size"), k + 2 < args.count, let w = Double(args[k + 1]), let h = Double(args[k + 2]) {
             fleetWindow?.setContentSize(NSSize(width: w, height: h))
         }

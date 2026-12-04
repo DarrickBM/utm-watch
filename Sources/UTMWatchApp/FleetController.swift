@@ -42,6 +42,28 @@ final class FleetController: ObservableObject {
     /// Open alerts per Mac (by UUID), as the hub holds them. Empty with a hub that predates fleet alerts.
     @Published private(set) var openAlerts: [String: AlertCount] = [:]
     struct AlertCount: Equatable { var issues = 0, risks = 0 }
+
+    /// Which list the fleet window shows when no Mac is open.
+    enum Tab: Hashable { case macs, alerts }
+    @Published var tab: Tab = .macs { didSet { if tab == .alerts, oldValue != .alerts { searchAlerts() } } }
+    /// What the Alerts list asks the hub for. Changing it asks again, shortly after the last change.
+    struct AlertSearch: Equatable {
+        var text = ""
+        /// nil for both levels, else "issue" or "risk".
+        var level: String?
+        /// A Mac's UUID, or nil for every Mac.
+        var host: String?
+        var days = 7
+    }
+    @Published var alertSearch = AlertSearch() { didSet { if alertSearch != oldValue { scheduleAlertSearch() } } }
+    @Published private(set) var alertList: [FleetAlert] = []
+    @Published private(set) var alertsLoaded = false
+    @Published private(set) var alertsError: String?
+    @Published var selectedAlert: Int64?
+    private var alertSearchWork: DispatchWorkItem?
+    private var alertSearchGeneration = 0
+    /// The most alerts one search shows.
+    static let alertListLimit = 500
     @Published private(set) var hostsError: String?
     @Published private(set) var loadedOnce = false
     @Published private(set) var updatedAt: Date?
@@ -126,6 +148,7 @@ final class FleetController: ObservableObject {
     private func everyFiveSeconds() {
         tick += 1
         if viewActive { pollHosts() }
+        if viewActive, tab == .alerts, selected == nil, tick % 2 == 0 { searchAlerts() }
         if tick % 3 == 0 {
             pollEvents()
             if hubRunning { refreshEnrolled(); loadPush() }
@@ -630,6 +653,51 @@ final class FleetController: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: The alerts history
+
+    var openAlertCount: Int { openAlerts.values.reduce(0) { $0 + $1.issues + $1.risks } }
+
+    private func scheduleAlertSearch() {
+        alertSearchWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.searchAlerts() }
+        alertSearchWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
+    }
+
+    /// Asks the hub for the alerts that match the search. An answer to an older search is dropped.
+    func searchAlerts() {
+        guard let id = identity, let token = id.readerToken, !token.isEmpty, let client = client(for: id) else { return }
+        alertSearchGeneration += 1
+        let generation = alertSearchGeneration, s = alertSearch
+        let since = Date().msSince1970 - Int64(s.days) * 86_400_000
+        work.async { [weak self] in
+            let result = client.alerts(since: since, hostUUID: s.host, search: s.text, level: s.level, limit: FleetController.alertListLimit, token: token)
+            DispatchQueue.main.async {
+                guard let self, generation == self.alertSearchGeneration else { return }
+                switch result {
+                case .success(let list):
+                    if self.alertList != list { self.alertList = list }
+                    self.alertsError = nil; self.alertsLoaded = true
+                    if self.selectedAlert.map({ id in !list.contains { $0.id == id } }) ?? true { self.selectedAlert = list.first?.id }
+                case .failure(.rejected(404, _)):
+                    self.alertsError = "The hub is older than this copy of UTM Watch and keeps no alerts. Update UTM Watch, or the hub's image, where the hub runs."
+                    self.alertsLoaded = true
+                case .failure(.unreachable):
+                    self.alertsError = "The hub did not answer. Showing what it last said."
+                case .failure(.rejected(_, let message)):
+                    self.alertsError = message
+                }
+            }
+        }
+    }
+
+    /// Opens a Mac at the moment one of its alerts began. "‹ Fleet" comes back to the Alerts list.
+    func showMoment(of alert: FleetAlert) {
+        guard hosts.contains(where: { $0.uuid == alert.hostUUID }) else { return }
+        select(alert.hostUUID)
+        remoteDetail.show(moment: alert.opened)
     }
 
     // MARK: Alerts

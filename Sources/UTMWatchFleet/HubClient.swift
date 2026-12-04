@@ -122,10 +122,14 @@ public final class HubClient {
         return call(HubRequest(method: "GET", path: "/v1/events", query: query, bearer: token), as: [FleetEvent].self)
     }
 
-    public func alerts(since: Int64? = nil, hostUUID: String? = nil, token: String) -> Result<[FleetAlert], HubFailure> {
+    public func alerts(since: Int64? = nil, hostUUID: String? = nil, search: String? = nil, level: String? = nil, limit: Int? = nil,
+                       token: String) -> Result<[FleetAlert], HubFailure> {
         var query: [String: String] = [:]
         if let since { query["since"] = "\(since)" }
         if let hostUUID { query["host"] = hostUUID }
+        if let search, !search.trimmingCharacters(in: .whitespaces).isEmpty { query["q"] = search }
+        if let level { query["level"] = level }
+        if let limit { query["limit"] = "\(limit)" }
         return call(HubRequest(method: "GET", path: "/v1/alerts", query: query, bearer: token), as: [FleetAlert].self)
     }
 }

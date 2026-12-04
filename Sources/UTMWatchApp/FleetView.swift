@@ -14,6 +14,8 @@ struct FleetWindowView: View {
         if let uuid = fleet.selected, let host = fleet.hosts.first(where: { $0.uuid == uuid }) {
             DetailView(model: fleet.mirror, settings: settings, detail: fleet.remoteDetail, onSettings: onSettings,
                        remote: .init(uuid: host.uuid, name: host.name, state: host.state, onBack: { fleet.select(nil) }))
+        } else if fleet.tab == .alerts, fleet.canView {
+            FleetAlertsView(fleet: fleet, onSettings: onSettings)
         } else {
             FleetOverview(fleet: fleet, settings: settings, onSettings: onSettings)
         }
@@ -127,6 +129,7 @@ struct FleetOverview: View {
         HStack(spacing: 12) {
             Text("Fleet").font(.system(size: 15, weight: .semibold))
             if fleet.canView {
+                FleetTabPicker(fleet: fleet)
                 Picker("Show", selection: $attentionOnly) {
                     Text("All").tag(false); Text("Needs attention").tag(true)
                 }
