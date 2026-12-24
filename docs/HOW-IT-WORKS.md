@@ -42,7 +42,7 @@ The AI agent is off unless you choose one in the Alert rules window. It is sent 
 2. **VM → interface**: the VM's MAC address (`Network.0.MacAddress` in `config.plist`) is looked up in the bridge's learned-address table (`ifconfig bridge100`, "Address cache"), which names the `vmenetN` member. The entry appears once the VM has sent traffic; until then the row shows `—` and a note.
 3. **Name and status**: UTM's AppleScript interface (`virtual machines`: name, status, backend), refreshed every 10 s and whenever a VM process appears or disappears. If UTM is not running, automation is denied, or UTM does not answer, UTM Watch keeps working: names come from the `.utm` bundle, status is inferred from whether a process exists, and a note says so. Failed queries are retried after a minute so a pending permission prompt is not re-triggered every 10 seconds.
 
-Only NAT ("Shared") networking is supported in this version; bridged VMs show no network.
+A VM whose Network Mode in UTM is Bridged has its CPU, memory, disk and traffic recorded, but not its ping: it takes its address from your router, so it is not in the Mac's ARP table for the VM bridges and UTM Watch does not know which address to ping. Set it to Shared to measure that too.
 
 ## Permissions
 

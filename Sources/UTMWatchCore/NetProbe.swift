@@ -125,10 +125,16 @@ public final class NetProbe {
 
         var vmPing: [String: Double?] = [:]
         var vmRoute: [String: VMRoute] = [:]
+        var unaddressed: [String] = [], unread: [String] = []
         routes = routes.filter { now.timeIntervalSince($0.value.at) < 300 }
         for t in targets {
-            // A VM with no ARP entry yet has not spoken on the network; skip it, do not count it as lost.
-            guard let host = t.macs.compactMap({ arp[$0] }).first else { continue }
+            // A VM with no ARP entry on a VM bridge has not spoken to this Mac on its internal network; skip it, do not
+            // count it as lost. A VM set to Bridged networking never has one: its address comes from the router instead.
+            // With no MAC known (its config is not read yet, or macOS withholds it) nothing can be said about its address.
+            guard let host = t.macs.compactMap({ arp[$0] }).first else {
+                if t.macs.isEmpty { unread.append(t.name) } else { unaddressed.append(t.name) }
+                continue
+            }
             // Out the VM's own bridge: a VPN or exit node can drop or override the route to it (the VM is fine meanwhile).
             vmPing[t.key] = .some(NetProbe.ping(host.ip, interface: host.interface, timeoutMs: timeoutMs))
             vmRoute[t.key] = VMRoute(ip: host.ip, bridge: host.interface, via: routeVia(host.ip, now: now), subnet: NetProbe.subnet(of: host.interface))
@@ -141,7 +147,9 @@ public final class NetProbe {
             // Best of the anchors: one unreachable anchor should not look like a broken line.
             internet = perAnchor.values.compactMap { $0 }.min()
         }
-        diagnostics = "gateway \(route.gateway ?? "none") via \(route.interface ?? "-"), \(arp.count) bridge hosts known, \(vmPing.count) of \(targets.count) VMs pinged, \(vmRoute.values.filter { !$0.ok }.count) without a route back, gateway \(gateway == nil ? "no reply" : "ok"), internet \(internet == nil ? "no reply" : "ok")"
+        let skipped = [("no address on a VM bridge", unaddressed), ("MAC address not known", unread)].filter { !$0.1.isEmpty }
+            .map { " (\($0.0): \($0.1.sorted().joined(separator: ", ")))" }.joined()
+        diagnostics = "gateway \(route.gateway ?? "none") via \(route.interface ?? "-"), \(arp.count) bridge hosts known, \(vmPing.count) of \(targets.count) VMs pinged\(skipped), \(vmRoute.values.filter { !$0.ok }.count) without a route back, gateway \(gateway == nil ? "no reply" : "ok"), internet \(internet == nil ? "no reply" : "ok")"
         return ProbeResult(timestamp: now, vmPing: vmPing, gatewayTried: route.gateway != nil, gatewayMs: gateway,
                            internetTried: route.gateway != nil && !anchors.isEmpty, internetMs: internet, link: linkInfo(), anchorMs: perAnchor, vmRoute: vmRoute)
     }
