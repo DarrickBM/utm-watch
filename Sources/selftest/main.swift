@@ -1264,8 +1264,13 @@ do {
     options.utmDirectory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("utmwatch-no-vms-\(getpid())")
     let engine = MonitorEngine(options: options)
     _ = engine.tick(interval: 2)
-    Thread.sleep(forTimeInterval: 0.3)   // CPU ticks advance in steps; give them time to move
-    let snap = engine.tick(interval: 2)
+    // CPU ticks advance in steps, further apart on a busy Mac: wait for one, not for a fixed time.
+    var snap = engine.tick(interval: 2)
+    let patience = Date().addingTimeInterval(3)
+    while snap.host.hostCPUCores == nil, Date() < patience {
+        Thread.sleep(forTimeInterval: 0.1)
+        snap = engine.tick(interval: 2)
+    }
     let m = snap.rows.last
     check(snap.rows.filter(\.isWholeMac).count == 1 && m?.isWholeMac == true && m?.pid != nil && m?.status == .running, "every Mac reports itself once, last, always running")
     check(m?.cpuAllocated == snap.host.physicalCores && m?.memoryAllocatedBytes == snap.host.totalMemory, "its limits are the Mac's own cores and RAM")
